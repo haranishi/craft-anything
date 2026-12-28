@@ -258,7 +258,15 @@ impl CraftApp {
     /// build's line carries the notice too.
     pub(crate) fn say_created(&mut self, root: &Path, notice: String) {
         let queued = self.runs.position(root).is_some();
-        self.toast(if queued { format!("{notice} {}", tr("Another build is working, so this one waits its turn.")) } else { notice }, false);
+        self.toast(if queued { format!("{notice} {}", self.queue_message()) } else { notice }, false);
+    }
+
+    fn queue_message(&self) -> String {
+        if self.installing_update() {
+            tr("An update is installing, so this build waits until it's done.")
+        } else {
+            tr("Another build is working, so this one waits its turn.")
+        }
     }
 
     fn run_options(&self, backend: Option<String>, message: Option<String>, shown: Option<String>, pictures: Vec<PathBuf>) -> RunOptions {
@@ -331,11 +339,7 @@ impl CraftApp {
             Ok(Started::Queued { .. }) => {
                 self.start_refused.remove(&ws.root);
                 self.remember_queued_user(&ws.root);
-                if self.installing_update() {
-                    self.toast(tr("An update is installing, so this build waits until it's done."), false);
-                } else {
-                    self.toast(tr("Another build is working, so this one waits its turn."), false);
-                }
+                self.toast(self.queue_message(), false);
             }
             Err(e) => {
                 self.start_refused.insert(ws.root.clone());
@@ -3691,6 +3695,8 @@ mod tests {
         }
         assert!(app.runs.position(&ws.root).is_some(), "the message's build waits in the queue");
         assert!(runs.started().is_empty(), "no build starts while the update installs");
+        app.say_created(&ws.root, "Engine notice.".into());
+        assert!(app.state.toasts.iter().any(|(text, err)| !*err && text.starts_with("Engine notice.") && text.contains("An update is installing")));
         release.send(()).unwrap();
         while !runs.started().contains(&ws.root) && std::time::Instant::now() < deadline {
             pass(&mut app);

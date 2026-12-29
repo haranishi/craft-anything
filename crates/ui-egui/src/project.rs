@@ -186,6 +186,8 @@ impl CraftApp {
         // The folder, its records and copies of the pictures are written on a worker (a slow or
         // network drive must not freeze the window); `created` starts the build.
         self.creating = Some(self.jobs.spawn(tr("Create the project"), false, move |_| {
+            // The half-made project may have been deleted since: then it is made anew.
+            let retry = retry.filter(|root| rebuild::project::has_project(root));
             let attached = retry.is_none() && draft.folder.as_deref().is_some_and(rebuild::project::has_project);
             // A new project starts with the stack, asset budget, build spending limit and builder
             // from Make, in its first save; a folder that already held one keeps what the person
@@ -4996,32 +4998,54 @@ mod tests {
         assert!(app.state.project_attachments.is_empty());
     }
 
+    /// The app after Start made a game's project in `projects`, or in `folder`, but couldn't write
+    /// its first journal entry.
+    fn app_with_half_made_game(projects: &Path, folder: Option<PathBuf>) -> CraftApp {
+        let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+        app.settings.projects_dir = Some(projects.to_owned());
+        app.backends.push(craft_anything_ai::BackendConfig {
+            name: "Local".into(),
+            kind: craft_anything_ai::BackendKind::AgentCli,
+            model: "local".into(),
+            base_url: None,
+            ssh_host: None,
+            enabled: true,
+        });
+        app.builder = Some("Local".into());
+        app.state.make = MakeDraft { request: "Make a space shooter game using Three.js".into(), folder, ..Default::default() };
+        app.start_with_journal(app.state.make.clone(), |skip, ws| {
+            std::fs::write(ws.investigation_dir(), "busy").unwrap();
+            skip.journal(ws).map_err(|e| e.for_people())
+        });
+        let job = app.creating.unwrap();
+        let failed = wait_for_job(&mut app, job);
+        app.handle_done(failed);
+        assert!(app.workspace.is_none());
+        app
+    }
+
+    #[test]
+    fn retry_after_the_half_made_game_was_deleted_makes_it_anew() {
+        for chosen in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let mut app = app_with_half_made_game(d.path(), chosen.then(|| d.path().join("chosen")));
+            let root = std::fs::read_dir(d.path()).unwrap().next().unwrap().unwrap().path();
+            std::fs::remove_dir_all(&root).unwrap();
+            app.start_make();
+            let job = app.creating.unwrap();
+            let done = wait_for_job(&mut app, job);
+            let Ok(Done::Created { ws, attached, .. }) = done.result else { panic!("the game should be made again") };
+            assert!(!attached);
+            assert!(ws.root.starts_with(d.path()) && rebuild::project::has_project(&ws.root));
+        }
+    }
+
     #[test]
     fn retry_after_journal_failure_finishes_the_same_game() {
         use craft_anything_engine::journal;
         for chosen in [true, false] {
             let d = tempfile::tempdir().unwrap();
-            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
-            app.settings.projects_dir = Some(d.path().to_owned());
-            app.backends.push(craft_anything_ai::BackendConfig {
-                name: "Local".into(),
-                kind: craft_anything_ai::BackendKind::AgentCli,
-                model: "local".into(),
-                base_url: None,
-                ssh_host: None,
-                enabled: true,
-            });
-            app.builder = Some("Local".into());
-            app.state.make =
-                MakeDraft { request: "Make a space shooter game using Three.js".into(), folder: chosen.then(|| d.path().join("chosen")), ..Default::default() };
-            app.start_with_journal(app.state.make.clone(), |skip, ws| {
-                std::fs::write(ws.investigation_dir(), "busy").unwrap();
-                skip.journal(ws).map_err(|e| e.for_people())
-            });
-            let job = app.creating.unwrap();
-            let failed = wait_for_job(&mut app, job);
-            app.handle_done(failed);
-            assert!(app.workspace.is_none());
+            let mut app = app_with_half_made_game(d.path(), chosen.then(|| d.path().join("chosen")));
             // Restart with just the saved preferences before retrying.
             struct Saved(String);
             impl eframe::Storage for Saved {

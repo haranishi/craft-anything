@@ -195,6 +195,7 @@ const PLUMBING: &[(&str, &str)] = &[
     ("poll_pins", "refreshes the existing pin list while a pinned build runs"),
     ("pin_done", "shows the existing pin tools' results"),
     ("start_draft", "continues start_make with its original or deferred draft"),
+    ("start_with_journal", "part of start_make: creates the project and records a skipped engine"),
     ("created", "continues start_make after its creation worker finishes"),
     ("say_created", "shows start_make's notice about the new project"),
     ("open_workspace_mode", "implements open_workspace and startup restoration"),

@@ -123,6 +123,10 @@ impl CraftApp {
 
     /// Start a new project from `draft` (Make's, or one that waited for Ghidra).
     pub(crate) fn start_draft(&mut self, draft: MakeDraft) {
+        self.start_with_journal(draft, |skip, ws| skip.journal(ws).map_err(|e| e.for_people()));
+    }
+
+    fn start_with_journal(&mut self, draft: MakeDraft, journal: fn(&rebuild::project::EngineSkipped, &Workspace) -> Result<(), String>) {
         let request = draft.request.trim().to_string();
         if request.is_empty() {
             return;
@@ -178,10 +182,11 @@ impl CraftApp {
         let build_budget = self.settings.build.spending_limit();
         // Said once the project is made, and only for a new one (see `say_created`).
         let notice = skipped.as_ref().map(crate::engine_ui::skipped_started);
+        let retry = self.pending_journal.as_ref().filter(|(saved, _)| **saved == draft && skipped.is_some()).map(|(_, root)| root.clone());
         // The folder, its records and copies of the pictures are written on a worker (a slow or
         // network drive must not freeze the window); `created` starts the build.
         self.creating = Some(self.jobs.spawn(tr("Create the project"), false, move |_| {
-            let attached = draft.folder.as_deref().is_some_and(rebuild::project::has_project);
+            let attached = retry.is_none() && draft.folder.as_deref().is_some_and(rebuild::project::has_project);
             // A new project starts with the stack, asset budget, build spending limit and builder
             // from Make, in its first save; a folder that already held one keeps what the person
             // set there.
@@ -193,15 +198,18 @@ impl CraftApp {
                 builder: draft.ai.as_deref(),
             };
             let fill = |m: &mut craft_anything_engine::workspace::Manifest| fields.fill(m);
-            let created = match &draft.folder {
-                Some(folder) if attached => Workspace::open(folder),
-                Some(folder) => Workspace::create_at_with(folder, &name, &request, target, draft.existing, fill),
-                None => Workspace::create_with(&projects_dir, &name, &request, target, fill),
+            let created = match (retry, &draft.folder) {
+                (Some(root), _) => Workspace::open(&root),
+                (None, Some(folder)) if attached => Workspace::open(folder),
+                (None, Some(folder)) => Workspace::create_at_with(folder, &name, &request, target, draft.existing, fill),
+                (None, None) => Workspace::create_with(&projects_dir, &name, &request, target, fill),
             };
             let ws = created.map_err(|e| e.for_people())?;
             // The run finds the stack already set, so the skip is recorded here, as the run would.
-            if let Some(s) = skipped.filter(|_| !attached) {
-                s.journal(&ws).map_err(|e| e.for_people())?;
+            if let Some(s) = skipped.filter(|_| !attached)
+                && let Err(error) = journal(&s, &ws)
+            {
+                return Ok(Done::JournalPending { draft: Box::new(draft), root: ws.root, error });
             }
             let pictures = ws.add_references(&draft.pictures).err().map(|e| e.message);
             let feed = if attached { feed::for_display_with(&ws, delivery_notice) } else { Vec::new() };
@@ -4986,6 +4994,48 @@ mod tests {
         assert!(!app.send_after_checks.contains(&root));
         assert_eq!(app.state.project_input, "Like this");
         assert!(app.state.project_attachments.is_empty());
+    }
+
+    #[test]
+    fn retry_after_journal_failure_finishes_the_same_game() {
+        use craft_anything_engine::journal;
+        for chosen in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let mut app = crate::demo::app(crate::demo::engine(craft_anything_engine::Mode::Beginner, true));
+            app.settings.projects_dir = Some(d.path().to_owned());
+            app.backends.push(craft_anything_ai::BackendConfig {
+                name: "Local".into(),
+                kind: craft_anything_ai::BackendKind::AgentCli,
+                model: "local".into(),
+                base_url: None,
+                ssh_host: None,
+                enabled: true,
+            });
+            app.builder = Some("Local".into());
+            app.state.make =
+                MakeDraft { request: "Make a space shooter game using Three.js".into(), folder: chosen.then(|| d.path().join("chosen")), ..Default::default() };
+            app.start_with_journal(app.state.make.clone(), |skip, ws| {
+                std::fs::write(ws.investigation_dir(), "busy").unwrap();
+                skip.journal(ws).map_err(|e| e.for_people())
+            });
+            let job = app.creating.unwrap();
+            let failed = wait_for_job(&mut app, job);
+            app.handle_done(failed);
+            assert!(app.workspace.is_none());
+            let root = std::fs::read_dir(d.path()).unwrap().next().unwrap().unwrap().path();
+            let inv = Workspace::open(&root).unwrap().investigation_dir();
+            std::fs::rename(&inv, root.join("old")).unwrap();
+            app.start_make();
+            let job = app.creating.unwrap();
+            let done = wait_for_job(&mut app, job);
+            let Ok(Done::Created { ws, attached, notice, .. }) = done.result else { panic!("retry should finish creation") };
+            assert_eq!(ws.root, root);
+            assert!(!attached);
+            assert!(notice.unwrap().contains("Three.js"));
+            assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+            let entries = journal::days(&inv).iter().flat_map(|day| journal::read_day(&inv, day)).filter(|v| v.to_string().contains("engine_skipped")).count();
+            assert_eq!(entries, 1);
+        }
     }
 
     /// Make Start waits for the Make size checks instead of starting without the pictures.

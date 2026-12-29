@@ -316,6 +316,12 @@ pub enum Done {
         active: Option<Box<craft_anything_engine::workspace::Workspace>>,
         read: u64,
     },
+    /// The workspace already exists. Retry only the journal for the same draft.
+    JournalPending {
+        draft: Box<state::MakeDraft>,
+        root: PathBuf,
+        error: String,
+    },
     /// A new project's folder was made (see `CraftApp::start_make`).
     Created {
         ws: Box<craft_anything_engine::workspace::Workspace>,
@@ -732,6 +738,7 @@ pub struct CraftApp {
     saving: Option<u64>,
     /// A new project being made (Start waits for it).
     pub creating: Option<u64>,
+    pending_journal: Option<(Box<state::MakeDraft>, PathBuf)>,
     /// Role choices (who builds, who extracts) not saved yet, the latest per role. They're saved
     /// one job at a time, in order, so a quick second choice can't be overtaken by the first.
     roles_wanted: Vec<(craft_anything_ai::Role, Option<String>)>,
@@ -911,6 +918,7 @@ impl CraftApp {
             save_due: None,
             saving: None,
             creating: None,
+            pending_journal: None,
             signing_in: None,
             limit_jobs: std::collections::HashMap::new(),
             sign_in_known: None,
@@ -2334,8 +2342,15 @@ impl CraftApp {
             }
             Done::Facts(f) => self.facts_read(job, Some(f)),
             Done::PicturesAdded(added) => self.pictures_added(added),
+            Done::JournalPending { draft, root, error } => {
+                self.pending_journal = Some((draft, root));
+                self.toast(error, true);
+            }
             Done::Created { ws, request, backend, pictures, attached, feed, notice } => {
                 let root = ws.root.clone();
+                if self.pending_journal.as_ref().is_some_and(|(_, path)| *path == root) {
+                    self.pending_journal = None;
+                }
                 self.created(*ws, request, backend, pictures, attached, feed);
                 if let Some(n) = notice {
                     self.say_created(&root, n);

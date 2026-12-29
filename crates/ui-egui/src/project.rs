@@ -5022,6 +5022,20 @@ mod tests {
             let failed = wait_for_job(&mut app, job);
             app.handle_done(failed);
             assert!(app.workspace.is_none());
+            // Restart with just the saved preferences before retrying.
+            struct Saved(String);
+            impl eframe::Storage for Saved {
+                fn get_string(&self, key: &str) -> Option<String> {
+                    (key == crate::PREFS_KEY).then(|| self.0.clone())
+                }
+                fn set_string(&mut self, _: &str, _: String) {}
+                fn remove_string(&mut self, _: &str) {}
+                fn flush(&mut self) {}
+            }
+            let saved = Saved(serde_json::to_string(&app.prefs()).unwrap());
+            app.pending_journal = None;
+            app.state.make = MakeDraft::default();
+            app.load_prefs(Some(&saved));
             let root = std::fs::read_dir(d.path()).unwrap().next().unwrap().unwrap().path();
             let inv = Workspace::open(&root).unwrap().investigation_dir();
             std::fs::rename(&inv, root.join("old")).unwrap();

@@ -517,6 +517,9 @@ pub struct Prefs {
     /// What was typed on Make and not started yet.
     #[serde(default)]
     pub make: Option<state::MakeDraft>,
+    /// Workspace already saved for this Make draft, awaiting journal setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_journal_root: Option<PathBuf>,
     /// What was typed in each project's box and not sent yet, by project folder.
     #[serde(default)]
     pub unsent: std::collections::BTreeMap<PathBuf, String>,
@@ -1016,6 +1019,7 @@ impl CraftApp {
         self.state.sidebar_folded = p.sidebar_folded;
         self.state.pins_collapsed = p.pins_collapsed;
         // Typed drafts come back, so a restart doesn't lose them.
+        self.pending_journal = p.pending_journal_root.zip(p.make.as_ref()).map(|(root, draft)| (Box::new(draft.clone()), root));
         if let Some(d) = p.make {
             self.state.make = d;
         }
@@ -1038,6 +1042,7 @@ impl CraftApp {
         let m = &self.state.make;
         let make = (!m.request.trim().is_empty() || !m.url.trim().is_empty() || !m.pictures.is_empty()).then(|| m.clone());
         Prefs {
+            pending_journal_root: self.pending_journal.as_ref().filter(|(draft, _)| make.as_ref() == Some(draft.as_ref())).map(|(_, root)| root.clone()),
             make,
             unsent,
             sidebar_folded: self.state.sidebar_folded,

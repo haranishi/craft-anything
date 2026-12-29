@@ -5025,6 +5025,10 @@ mod tests {
             let root = std::fs::read_dir(d.path()).unwrap().next().unwrap().unwrap().path();
             let inv = Workspace::open(&root).unwrap().investigation_dir();
             std::fs::rename(&inv, root.join("old")).unwrap();
+            // A previous attempt made the folders but could not save project.toml.
+            for sub in ["evidence", "unknowns", "annotations"] {
+                std::fs::create_dir_all(inv.join(sub)).unwrap();
+            }
             app.start_make();
             let job = app.creating.unwrap();
             let done = wait_for_job(&mut app, job);

@@ -91,7 +91,7 @@ impl EngineSkipped {
 /// `ws`'s investigation project (its evidence and journal), made the first time it is needed.
 pub fn investigation(ws: &Workspace) -> Result<Project, ToolError> {
     let dir = ws.investigation_dir();
-    Project::open(&dir).or_else(|_| Project::create(&dir, &ws.manifest.name, Purpose::default()))
+    Project::open(&dir).or_else(|_| Project::create_investigation(&dir, &ws.manifest.name, Purpose::default()))
 }
 
 /// Whether a new game whose stack would be its kind's default `engine` (nothing picked, nothing

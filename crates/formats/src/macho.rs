@@ -487,7 +487,11 @@ pub struct ObjcMetadata {
     pub classes: Vec<ObjcClass>,
     pub protocols: Vec<ObjcProtocol>,
     pub selectors: Vec<String>,
+    /// What couldn't be read. It counts for everything that is taken from this metadata.
     pub warnings: Vec<String>,
+    /// Classes, other than root classes, whose superclass has no name here: an older image keeps
+    /// the names of other libraries' classes in its bind opcodes, which aren't read.
+    pub unnamed_superclasses: usize,
 }
 
 /// Turn a stored pointer into an address: plain pointers pass through; chained-fixup rebases
@@ -656,10 +660,8 @@ pub fn objc_metadata(data: &[u8], b: &Binary) -> ObjcMetadata {
     if b.chained_fixups.is_some_and(|f| f.pointer_format.is_none_or(|format| format != 0 && unpack(format, 0, 0).is_none())) {
         m.warnings.push("this file's packed pointers can't be read; names below may be missing or wrong".into());
     }
-    // An older image keeps the names of other libraries' classes in its bind opcodes, which
-    // aren't read here; the pointer itself is zero, as in a root class.
+    // Where the bind opcodes name the superclass, the pointer itself is zero, as in a root class.
     let old_binds = b.info.get("fixups").is_some_and(|f| f.starts_with("dyld info"));
-    let mut unnamed = 0usize;
     let mut seen_classes = BTreeSet::new();
     for class in section_words(data, b, &["__objc_classlist", "__objc_nlclslist"]) {
         if seen_classes.contains(&class) {
@@ -689,13 +691,10 @@ pub fn objc_metadata(data: &[u8], b: &Binary) -> ObjcMetadata {
         if old_binds && b.read_ptr(data, class + 8) == Some(0) {
             // The class's flags say whether it is a root class (RO_ROOT).
             let flags = class_ro(data, b, class).and_then(|ro| Reader::new(b.read(data, ro, 4)?).u32_le(0));
-            unnamed += usize::from(flags.is_some_and(|f| f & 2 == 0));
+            m.unnamed_superclasses += usize::from(flags.is_some_and(|f| f & 2 == 0));
         }
         let swift = b.read_ptr(data, class + 32).is_some_and(|raw| raw & 3 != 0) || name.starts_with("_Tt");
         m.classes.push(ObjcClass { name, addr: class, superclass, category: None, methods, swift });
-    }
-    if unnamed > 0 {
-        m.warnings.push(format!("{unnamed} class(es) have a superclass in another library; this older file keeps its name in a table that isn't read yet"));
     }
     let mut seen_categories = BTreeSet::new();
     for cat in section_words(data, b, &["__objc_catlist", "__objc_nlcatlist"]) {

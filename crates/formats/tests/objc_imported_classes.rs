@@ -183,10 +183,10 @@ fn an_older_image_says_that_a_superclass_is_not_named() {
     let mut data = macho64();
     load_command(&mut data, 0x8000_0022, 48);
     let found = objc(&data);
-    assert_eq!((found.classes[0].superclass.as_deref(), found.warnings.len()), (None, 1));
+    assert_eq!((found.classes[0].superclass.as_deref(), found.unnamed_superclasses), (None, 1));
     // The class says itself that it is a root class: nothing is missing.
     put(&mut data, 0x1040, &2u32.to_le_bytes());
-    assert!(objc(&data).warnings.is_empty());
+    assert_eq!(objc(&data).unnamed_superclasses, 0);
 }
 
 #[test]
